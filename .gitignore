@@ -14,7 +14,10 @@ venv/
 # Environment
 .env
 .env.local
-.gitattributes
+
+# .gitattributes NO va aqui: esta tracked y es lo que fuerza *.sh eol=lf.
+# Sin el, un clon en Windows (core.autocrlf=true) trae los scripts con CRLF y
+# fallan dentro del contenedor Linux.
 
 # IDE
 .idea/
@@ -44,3 +47,8 @@ db-schema-drawdb.json
 
 #Uploads
 backend/uploads/
+
+# Respaldos: contienen datos de NNA (Ley 19.628). Viven solo en el servidor,
+# NUNCA en el repositorio. Ver ops/README.md.
+backups/*
+!backups/.gitkeep

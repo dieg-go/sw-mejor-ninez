@@ -98,6 +98,21 @@ El único acoplamiento al router es `@/lib/navigation`, que reexporta
 `Link`/`useRouter`/`usePathname`. Al escribir tests de página se mockea ese
 módulo, no `next/link` ni `next/navigation`.
 
+### Drill del respaldo (no es pytest)
+
+```bash
+# Deja la base de pruebas y luego verifica un respaldo de punta a punta
+docker compose --profile test run --rm backend-tests   # crea sw_mejor_ninez_test
+docker compose --profile test run --rm backup-tests
+```
+
+`backup-tests` es un contenedor de la imagen de PostgreSQL 17 que corre
+`ops/ops.sh drill`: respalda la base que dejó la suite (más 3 archivos de prueba
+en `/tmp/uploads`), restaura ese respaldo en `sw_mejor_ninez_verifytest` y
+compara el contenido con el manifiesto. **No es un test de pytest** y no puede
+serlo: la imagen `backend-tests` (`python:3.12-slim`) no trae binarios de
+PostgreSQL y el contenedor no monta el repo raíz. Ver `ops/README.md`.
+
 ### Cuándo hay que reconstruir la imagen
 
 El servicio `backend-tests` monta por bind **solo** `backend/tests/` y
@@ -214,6 +229,16 @@ recrean en cada corrida.
 | `test_services.py` | 61 | `_add_months`, `create_nna_child`, `update_child`, `_assert_caso_abierto`, encadenamiento, servicios de clase, cascadas del ORM |
 | `test_migrations.py` | 22 | Forma de la cadena, paridad modelos↔esquema, índices y FKs compuestas, reproducibilidad desde base vacía, ausencia de deriva para `--autogenerate` |
 | `test_seed.py` | 15 | Conteos exactos, idempotencia, guard `>=2 NNA`, sellado de `id_caso` sobre esquema endurecido, coherencia del mensaje final |
+
+### Respaldo (`ops/`, fuera de pytest)
+
+| Comando | Qué cubre |
+|---------|-----------|
+| `docker compose --profile test run --rm backup-tests` | `ops/ops.sh drill`: respaldo de `sw_mejor_ninez_test` + 3 archivos de prueba, verificación de sumas SHA-256, `pg_restore --list`, restauración real en `sw_mejor_ninez_verifytest`, comparación de tablas/conteos/`alembic_version` contra el manifiesto, y de la cantidad y bytes de los uploads |
+
+Es la prueba de que un respaldo **se restaura**, no de que un script lo parece.
+Depende de que la suite haya corrido antes (la base de pruebas la crea
+`conftest.py`). Detalle completo en `ops/README.md`.
 
 ### Frontend (`frontend/tests/`)
 
@@ -605,6 +630,26 @@ docker exec sw-mejor-ninez-db psql -U postgres -d sw_mejor_ninez -At `
   -c 'SELECT count(*) FROM "NNA"'      # 3
 docker exec sw-mejor-ninez-db psql -U postgres -d sw_mejor_ninez -At `
   -c 'SELECT count(*) FROM "Caso"'     # 4
+
+# 7) El respaldo se produce, se verifica y se restaura de verdad
+docker compose run --rm ops backup      # exit 0; deja backups/<sello>/
+docker compose run --rm ops status      # exit 0 (exit 1 si falta o está añoso)
+docker compose run --rm ops verify      # exit 0; restaura en *_verifytest y compara
+docker compose --profile test run --rm backup-tests   # drill completo, exit 0
+
+# 8) La aplicación funciona contra una base RESTAURADA (sin migrar ni sembrar)
+docker compose run --rm ops restore --from latest `
+  --target-db sw_mejor_ninez_restorecheck `
+  --confirm DESTRUIR:sw_mejor_ninez_restorecheck --with-uploads
+docker compose run --rm -e DB_NAME=sw_mejor_ninez_restorecheck backend python -m alembic check
+#   "No new upgrade operations detected."
+docker compose run -d --name restorecheck-app -p 8001:8000 `
+  -e DB_NAME=sw_mejor_ninez_restorecheck backend uvicorn app.main:app --host 0.0.0.0 --port 8000
+#   y luego: POST http://127.0.0.1:8001/api/auth/login con admin@mejorninez.cl / admin123
+#   debe devolver access_token; /uploads/<uuid>.<ext> debe servir el adjunto
+docker rm -f restorecheck-app
+docker exec sw-mejor-ninez-db psql -U postgres -d postgres `
+  -c 'DROP DATABASE IF EXISTS sw_mejor_ninez_restorecheck WITH (FORCE)'
 ```
 
 > Nota: al usar la API desde Windows hay que usar **`127.0.0.1`**, no
@@ -637,6 +682,14 @@ docker exec sw-mejor-ninez-db psql -U postgres -d sw_mejor_ninez -At `
 
 Añadir una fila a `CASOS` en `frontend/tests/api.test.ts` con el nombre, la
 invocación, el método HTTP y la ruta esperada.
+
+### Al agregar una migración o cambiar el esquema
+
+Correr la suite **y después el drill**: `ops verify` es lo único que comprueba que
+un respaldo del esquema nuevo se restaura. Un respaldo viejo no cubre una tabla
+nueva, y un respaldo nuevo puede fallar al restaurar si el `pg_dump` quedó
+desalineado de la versión del servidor (por eso `db` y `ops` comparten la imagen
+ancla). Detalle en `ops/README.md`.
 
 ### Al arreglar un defecto de la sección 5
 

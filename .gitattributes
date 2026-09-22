@@ -1,0 +1,13 @@
+# Shell scripts must use LF line endings (CRLF breaks shebang in Linux containers)
+*.sh text eol=lf
+
+# Dockerfiles also need LF
+Dockerfile* text eol=lf
+
+# Docker Compose files
+docker-compose*.yml text eol=lf
+compose*.yml text eol=lf
+
+# PowerShell scripts keep CRLF (Windows-native)
+*.ps1 text eol=crlf
+dev.ps1 text eol=crlf

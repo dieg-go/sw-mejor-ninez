@@ -24,10 +24,16 @@ list. Since 2026-09 the frontend also has **component tests** (3 páginas + el c
 
 **Fresh deploys work**: the migration chain builds a database from scratch (defect B1, fixed — see
 `TESTING.md`). `alembic upgrade head` + `seed.py` on an empty database now produces a working
-installation; that was verified end to end (migrate → seed → login → API), not assumed. Backups and
-deployment are still unstarted, so this is *not* production-operable yet.
+installation; that was verified end to end (migrate → seed → login → API), not assumed.
 
-**Not started — this is the actual remaining roadmap**: backups, deployment, multi-user/audit.
+**Backups work and are verified** (2026-09, roadmap item 1). `docker compose run --rm ops backup`
+writes a stamped directory with the database *and* the `/uploads` volume, a manifest and SHA-256
+sums; `ops verify` restores it for real into a scratch database and fails loudly if the content does
+not match. Verified end to end: restore into a clean database → `alembic check` clean → the backend
+serves `/health`, **logs in** (`POST /api/auth/login`, token returned) and serves an uploaded
+document, all against the restored database without migrating or seeding. See the Backups section.
+
+**Not started — this is the actual remaining roadmap**: deployment, multi-user/audit.
 See Roadmap below; the app is *feature-complete enough* and *not production-operable yet*.
 
 **Self-check before assuming something is broken**: Docker must be running (`docker ps`). The
@@ -59,11 +65,16 @@ docker compose up -d --build    # http://localhost:3000
 | Build | `pnpm build` | `frontend/` |
 | Lint | `pnpm lint` | `frontend/` (69 errors pre-existing, all in `src/`) |
 | Backend tests | `docker compose --profile test run --rm backend-tests` | `.` |
+| Backup drill (backup + verificación) | `docker compose --profile test run --rm backup-tests` | `.` (needs the backend suite first: it uses `sw_mejor_ninez_test`) |
 | Frontend tests | `pnpm test` | `frontend/` |
 | Seed DB | `python seed.py` | `backend/` |
 | Create migration | `python -m alembic revision --autogenerate -m "desc"` | `backend/` |
 | Apply migrations | `python -m alembic upgrade head` | `backend/` |
 | Check schema drift | `python -m alembic check` | `backend/` (fails if a database's schema differs from the models) |
+| Backup now | `docker compose run --rm ops backup` | `.` |
+| Backup status | `docker compose run --rm ops status` | `.` (exit 1 if missing or older than `BACKUP_MAX_AGE_HOURS`) |
+| Verify a backup restores | `docker compose run --rm ops verify` | `.` |
+| Restore a backup | `docker compose run --rm ops restore --target-db <db> --confirm DESTRUIR:<db> [--with-uploads]` | `.` (always onto a **clean** database) |
 
 ### How the test suite runs
 
@@ -84,7 +95,10 @@ docker compose up -d --build    # http://localhost:3000
 
 Context: real institution will use this app. Solo developer. Hosted on a self-controlled server.
 
-1. **Backups** — non-negotiable (data is children in the protective system; Ley 19.628). `pg_dump` on a schedule. Do this before anything else on this list. **Unblocked**: the bare-metal restore into a clean database works now that defect B1 is fixed — verify it with a real restore rather than trusting the migration chain.
+1. **Backups** — **DONE (2026-09)**. `pg_dump` + `/uploads` on demand, with a real restore drill. See
+   the Backups section below and `ops/README.md`. What remains of this item is *operational*, not
+   code: off-site copy, encryption at rest, failure alerting, and installing the schedule on the
+   server (which depends on item 2). All four are listed as pending there, not as done.
 2. **Deployment** — run it on the institution's server behind HTTPS. The app currently assumes `localhost` everywhere (CORS is hardcoded to `http://localhost:3000` only) — needs a real domain/origin + TLS + non-hardcoded CORS. **Unblocked**: a fresh deploy now migrates and seeds from an empty database.
 3. **Multi-user + audit trail** — roles beyond the single admin, and a record of who changed what case and when (institution will ask; protects us too).
 
@@ -99,7 +113,11 @@ browser E2E, coverage gates.
 - **Frontend**: Next.js 16.2 (App Router, `use(params)` for async route params), React 19, Tailwind CSS v4, shadcn/ui (radix-nova), next-themes, pnpm. All data pages are client components (`useEffect` + `useState`).
 - **Backend**: FastAPI 0.115 (async), SQLModel 0.0.22, Pydantic v2, Alembic 1.14. Three-layer: Routes → Services → Models. Schemas separate from models.
 - **DB**: PostgreSQL 17 (Alpine). DB `sw_mejor_ninez`, user/pass `postgres/postgres`, port **5432** (as mapped in `docker-compose.yml`). Inside Docker Compose, containers use `db:5432`. Schema reference: `db-schema-reference.dbml` (DBML format).
-- **Infra**: Docker Compose with three services (db/backend/frontend). Dockerfiles in both `backend/` and `frontend/`.
+- **Infra**: Docker Compose with three long-running services (db/backend/frontend) plus two ephemeral
+  ones that never start with `docker compose up`: `ops` (profile `ops` — backup/restore/verify) and
+  `backup-tests` (profile `test` — the backup drill). Dockerfiles in both `backend/` and `frontend/`.
+  `ops` reuses the `db` image on purpose (shared `&postgres-image` anchor): `pg_dump` must not be
+  older than the server, so the two can never drift apart by accident.
 - **Development workflow**: `docker compose up -d --build` for the full stack. For faster iteration, use `dev.ps1` (DB in Docker, backend + frontend locally with hot-reload) or `docker compose up -d db backend` + `cd frontend && pnpm dev` for frontend-only work.
 
 ## Code Organization
@@ -128,6 +146,15 @@ frontend/
   src/hooks/               # use-vinculados.ts (single hook)
   src/components/ui/       # shadcn/ui components
   public/                  # .gitkeep only — MUST exist: Dockerfile does `COPY /app/public`
+
+ops/                       # Backups (POSIX sh, LF). Runbook completo en ops/README.md
+  ops.sh                   # Despachador: backup | restore | verify | status | drill
+  lib.sh                   # log/die, lock, espera de la base, manifiesto, uploads
+  backup.sh                # pg_dump + tar de uploads + SHA256SUMS + manifest + retencion
+  restore.sh               # restauracion sobre base LIMPIA (exige --confirm)
+  verify.sh                # drill: restaura en base scratch y compara con el manifiesto
+  status.sh                # ultimo respaldo y antiguedad; exit 1 si falta o esta anejo
+backups/                   # Destino de los respaldos (contenido ignorado por git; .gitkeep)
 ```
 
 ## Key Conventions & Gotchas
@@ -160,6 +187,51 @@ frontend/
 - **E2P missing cascade** — `RespuestaE2P`/`PuntajeE2P` lack `ondelete="CASCADE"` (`app/models/e2p.py`) while PMF/NCFAS children have it. There is also **no DELETE endpoint** for E2P at all (`DELETE /api/e2p/{id}` → 405), so the FK failure is latent, not yet reachable via the API. Add `ondelete` + migration before building E2P delete. Remember to add `ondelete="CASCADE"` to the model too, not only the migration, or `--autogenerate` will report drift (defect B2).
 - **Seed has no instrument answers** — `RespuestaE2P`, `PuntajeE2P` and their PMF/NCFAS equivalents are empty after seeding, so the scoring endpoints return empty/400 until a user fills an instrument. Seed data covers records, not filled instruments.
 - **Resolved (kept for context)**: `id_caso` model/migration drift (B2) — models now declare `nullable=False` and a test asserts `--autogenerate` reports no diff. When a migration hardens a column, harden the model in the same commit.
+
+### Backups (`ops/`, runbook in `ops/README.md`)
+
+- **What a backup contains.** The database **and** the `uploads` volume. The DB only stores *paths*
+  (`/uploads/<uuid>.<ext>` — `url_documento`, `url_documentacion_ingreso`, `url_documento_adjunto`,
+  `url_informe_hijo`), while the bytes live in the Docker volume written by
+  `app/api/routes/upload.py`. A `pg_dump` alone leaves every attachment broken, so `ops backup`
+  always takes both.
+- **One directory per run**, named with a UTC stamp: `db.dump` (`pg_dump --format=custom`),
+  `uploads.tar.gz`, `SHA256SUMS` and `manifest.txt` (Alembic revision, per-table row counts, sizes,
+  source host, `pg_dump` version).
+- **`SHA256SUMS` is the completion marker.** Artifacts are written as `.partial`, validated
+  (`pg_restore --list`, `tar -tzf`) and only then renamed. A run cut short (disk full, kill) leaves a
+  directory *without* sums, and both `verify` and `restore` reject it. Never treat a directory
+  without `SHA256SUMS` as a backup.
+- **`pg_dump` must not be older than the server.** `postgres:17-alpine` ships `pg_dump`/`pg_restore`
+  17, and `pg_dump` refuses to dump a newer server. `ops` therefore reuses *the same image* as `db`
+  via the `x-postgres-image`/`&postgres-image` anchor in `docker-compose.yml`. **Raise both together**;
+  the backend image (`python:3.12-slim`) has no PostgreSQL client at all.
+- **Restores always go onto a clean database** (`DROP DATABASE ... WITH (FORCE)` + `CREATE DATABASE` +
+  `pg_restore --exit-on-error`). Restoring on top of a populated database yields duplicate-object
+  errors and a mixed state. Any target not named `*_verifytest` requires
+  `--confirm DESTRUIR:<db>` — production must be named twice on purpose.
+- **Verification is a real restore**, not a script inspection: `ops verify` restores into
+  `sw_mejor_ninez_verifytest` (name asserted **before** any DROP, same guard as
+  `backend/tests/conftest.py`), then compares the Alembic revision, the table set and the row counts
+  against the manifest. Fewer rows than the manifest = failure (data loss); more rows = warning
+  (writes after the backup). Manifest counts are taken *before* the dump on purpose, so concurrency
+  can only make them lower — the safe direction.
+- **`backups/` never goes into git** (`.gitignore`: `backups/*` plus `!backups/.gitkeep`). It holds
+  data of children under Ley 19.628. Check with `git check-ignore -v backups/<stamp>/db.dump`.
+- **`status` exits non-zero** when there is no backup or the newest is older than
+  `BACKUP_MAX_AGE_HOURS` (36) — that is what makes a silently dead cron observable.
+- **Scripts are POSIX sh with LF endings.** `.gitattributes` (`*.sh text eol=lf`) is now tracked; it
+  used to be gitignored, so a fresh Windows clone (`core.autocrlf=true`) would have shipped CRLF
+  scripts that break inside the container. Verify with `git ls-files --eol ops/*.sh`.
+- **Verified 2026-09-22** (Docker, real runs): backup with 1 real upload; `verify` PASS; retention
+  purged a backdated directory; **three deliberately corrupted backups were all rejected** (corrupt
+  artifact → checksum failure; manifest claiming 99 rows → data-loss failure; missing `SHA256SUMS` →
+  refused); restore into a clean DB then `alembic check` clean, `/health` OK, `POST /api/auth/login`
+  returned a token and the restored `/uploads/<uuid>.jpeg` served 200 with its full size — with no
+  migration and no seed. `restore` without `--confirm` on a normal database name correctly refused.
+- **Not done yet** (do not read as done): off-site copy, encryption at rest, failure alerting, and
+  installing the cron/Task Scheduler entry on the server. `ops/README.md` has both schedule recipes
+  and lists these as pending.
 
 ### Rollback procedure (git + DB sync)
 When resetting code to an earlier commit, downgrade the DB to match:

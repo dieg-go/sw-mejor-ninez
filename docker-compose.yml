@@ -1,6 +1,6 @@
 services:
   db:
-    image: postgres:17-alpine
+    image: &postgres-image postgres:17-alpine
     container_name: sw-mejor-ninez-db
     environment:
       POSTGRES_USER: postgres
@@ -78,6 +78,82 @@ services:
       - ./backend/tests:/app/tests
       - ./backend/pytest.ini:/app/pytest.ini:ro
     command: pytest
+
+  # Respaldo, restauracion y verificacion. NO arranca con `docker compose up`
+  # (perfil propio): se invoca a proposito y termina.
+  #
+  #   docker compose run --rm ops backup
+  #   docker compose run --rm ops status
+  #   docker compose run --rm ops verify
+  #   docker compose run --rm ops restore --target-db <base> --confirm DESTRUIR:<base>
+  #
+  # Usa **la misma imagen que `db`** a proposito (el ancla &postgres-image): asi
+  # pg_dump/pg_restore son siempre de la misma version mayor que el servidor.
+  # pg_dump se niega a volcar un servidor mas nuevo que el cliente, asi que una
+  # imagen distinta es una falla esperando el dia del upgrade. Si se sube el tag
+  # de PostgreSQL, `db` y `ops` se mueven juntos o el respaldo deja de funcionar.
+  #
+  # La imagen del backend no sirve para esto: es python:3.12-slim y no trae los
+  # binarios de PostgreSQL.
+  ops:
+    profiles: ["ops"]
+    image: *postgres-image
+    environment:
+      - PGHOST=db
+      - PGPORT=5432
+      - PGUSER=postgres
+      - PGPASSWORD=postgres
+      - PGDATABASE=sw_mejor_ninez
+      - BACKUP_DIR=/backups
+      - BACKUP_RETENTION_DAYS=30
+      - BACKUP_MAX_AGE_HOURS=36
+      - UPLOADS_DIR=/mnt/uploads
+      - VERIFY_DB=sw_mejor_ninez_verifytest
+    volumes:
+      # Los respaldos quedan en el host (ignorado por git): sobreviven a
+      # `docker compose down -v`, que borraria un volumen de Docker.
+      - ./backups:/backups
+      # El volumen se monta en /mnt/uploads (no en /app/uploads): el contenedor
+      # trata los archivos como datos que respalda, no como su directorio propio.
+      - uploads:/mnt/uploads
+      - ./ops:/opt/ops:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/opt/ops/ops.sh"]
+
+  # Drill del respaldo (backup + verify) sobre la base que deja la suite de
+  # pytest. Perfil `test` para que no arranque nunca con `docker compose up`, ni
+  # siquiera con `--profile ops`.
+  #
+  #   docker compose --profile test run --rm backend-tests   # deja sw_mejor_ninez_test
+  #   docker compose --profile test run --rm backup-tests
+  #
+  # No monta el volumen `uploads` real: usa archivos de prueba
+  # (DRILL_DUMMY_UPLOADS=1), igual que la suite, para no leer documentos de NNA
+  # ni escribir en el volumen del stack de desarrollo.
+  backup-tests:
+    profiles: ["test"]
+    image: *postgres-image
+    environment:
+      - PGHOST=db
+      - PGPORT=5432
+      - PGUSER=postgres
+      - PGPASSWORD=postgres
+      - PGDATABASE=sw_mejor_ninez_test
+      - BACKUP_DIR=/tmp/backups
+      - BACKUP_RETENTION_DAYS=0
+      - BACKUP_MAX_AGE_HOURS=1
+      - UPLOADS_DIR=/tmp/uploads
+      - VERIFY_DB=sw_mejor_ninez_verifytest
+      - DRILL_DUMMY_UPLOADS=1
+    volumes:
+      - ./ops:/opt/ops:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "/opt/ops/ops.sh"]
+    command: ["drill"]
 
 volumes:
   pgdata:

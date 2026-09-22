@@ -1,0 +1,10 @@
+Este directorio guarda los respaldos en el servidor: un subdirectorio por corrida
+(20260920T031500Z/) con db.dump, uploads.tar.gz, SHA256SUMS y manifest.txt.
+
+Su contenido NO se versiona (ver .gitignore): son datos de ninos y ninas
+amparados por la Ley 19.628. Este .gitkeep existe para que el directorio este
+presente en el checkout y el bind mount de docker-compose.yml funcione.
+
+Todo el contenido de este directorio es desechable: se puede borrar y volver a
+generar con `docker compose run --rm ops backup`. El runbook esta en
+ops/README.md.

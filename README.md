@@ -32,10 +32,32 @@ backend/     FastAPI 0.115 (async, SQLModel, Pydantic v2, Alembic)
 |------|---------|-------------|
 | Build | `pnpm build` | `frontend/` |
 | Lint | `pnpm lint` | `frontend/` |
-| Backend tests | `pytest` | `backend/` |
+| Backend tests | `docker compose --profile test run --rm backend-tests` | `.` |
+| Backup now | `docker compose run --rm ops backup` | `.` |
+| Backup status | `docker compose run --rm ops status` | `.` |
+| Verify a backup restores | `docker compose run --rm ops verify` | `.` |
+| Restore (clean DB only) | `docker compose run --rm ops restore --target-db <db> --confirm DESTRUIR:<db> --with-uploads` | `.` |
 | Seed DB | `python seed.py` | `backend/` |
 | Create migration | `python -m alembic revision --autogenerate -m "desc"` | `backend/` |
 | Apply migrations | `python -m alembic upgrade head` | `backend/` |
+
+## Backups
+
+Backups cover the database **and** the uploaded documents (the `/uploads` volume),
+because the database only stores paths to them. Each run writes a stamped
+directory under `backups/` with a `pg_dump`, a tarball of the uploads, SHA-256
+sums and a manifest; `ops verify` restores it for real into a scratch database and
+fails if the content does not match. Full runbook, including how to schedule it and
+the data-protection rules (Ley 19.628): `ops/README.md`.
+
+```bash
+docker compose run --rm ops backup     # produce un respaldo
+docker compose run --rm ops status     # ¿hay uno reciente? (exit 1 si no)
+docker compose run --rm ops verify     # ¿se restaura de verdad?
+```
+
+**`backups/` holds data of children: never commit it, never copy it to personal
+cloud storage.** It is gitignored.
 
 ## Local development (faster iteration)
 
@@ -61,6 +83,8 @@ Or use `dev.ps1` (Windows) to launch DB + backend + frontend in separate windows
 
 - **Frontend**: Next.js 16.2, React 19, Tailwind CSS v4, shadcn/ui, next-themes, pnpm
 - **Backend**: FastAPI 0.115, SQLModel 0.0.22, Pydantic v2, Alembic 1.14
-- **DB**: PostgreSQL 17 (Alpine), exposed on port **5433** locally
+- **DB**: PostgreSQL 17 (Alpine), exposed on port **5432** locally
 - **Auth**: JWT-based (bcrypt + python-jose), 8-hour token expiry
-- **Infra**: Docker Compose (3 services: db, backend, frontend)
+- **Infra**: Docker Compose — three long-running services (db, backend, frontend) plus two ephemeral
+  ones that only run when invoked: `ops` (backups, profile `ops`) and `backup-tests` (backup drill,
+  profile `test`)
