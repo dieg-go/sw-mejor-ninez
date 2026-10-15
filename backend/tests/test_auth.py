@@ -8,9 +8,16 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 from jose import jwt
+from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.core.config import (
+    SECRETO_JWT_DE_EJEMPLO,
+    SECRETO_JWT_DE_PLANTILLA,
+    SECRETOS_JWT_PROHIBIDOS,
+    Settings,
+    settings,
+)
 from app.core.security import hash_password
 from app.models.usuario import Usuario
 from tests.conftest import ADMIN_EMAIL, ADMIN_PASSWORD
@@ -233,3 +240,91 @@ async def test_me_con_token_sin_sub_devuelve_401(client: AsyncClient):
     res = await client.get("/api/auth/me", headers={"Authorization": f"Bearer {sin_sub}"})
     assert res.status_code == 401
     assert res.json()["detail"] == "Token inválido"
+
+
+# ── El secreto por defecto no debe poder forjar tokens ───────────────────────
+#
+# `JWT_SECRET` tenia el valor `cambiar-en-produccion-secreto-jwt` hardcodeado como
+# default y nada lo sobrescribia, asi que el stack real firmaba con un valor
+# publicado en el repositorio. Estas pruebas fijan el cierre de ese agujero: el
+# valor de ejemplo ya no sirve, la app se niega a arrancar sin secreto, y un
+# token forjado con el valor viejo es rechazado.
+
+
+async def test_un_token_forjado_con_el_secreto_publicado_es_rechazado(
+    client: AsyncClient, db_session: AsyncSession
+):
+    """El ataque exacto: firmar un token con el default del repo y usarlo.
+
+    Antes esto devolvia 200 con los datos de un NNA real, sin conocer ninguna
+    contrasena. Ahora la firma no valida contra el secreto efectivo.
+    """
+    victima = Usuario(
+        email=f"victima-{uuid.uuid4().hex[:8]}@mejorninez.cl",
+        hashed_password=hash_password("secreta123"),
+    )
+    db_session.add(victima)
+    await db_session.commit()
+
+    token_forjado = jwt.encode(
+        {
+            "sub": str(victima.id_usuario),
+            "email": victima.email,
+            "exp": datetime.now(timezone.utc) + timedelta(hours=1),
+        },
+        SECRETO_JWT_DE_EJEMPLO,
+        algorithm=settings.JWT_ALGORITHM,
+    )
+
+    res = await client.get(
+        "/api/nna", headers={"Authorization": f"Bearer {token_forjado}"}
+    )
+    assert res.status_code == 401, "el secreto publicado permite forjar tokens"
+    assert res.json()["detail"] == "Token inválido o expirado"
+
+
+def test_el_secreto_efectivo_no_es_ningun_valor_publicado():
+    """Red de seguridad: el stack en ejecucion no firma con un valor del repo."""
+    assert settings.JWT_SECRET not in SECRETOS_JWT_PROHIBIDOS
+    assert len(settings.JWT_SECRET) >= 32
+
+
+def test_la_configuracion_rechaza_el_secreto_de_ejemplo():
+    with pytest.raises(ValidationError):
+        Settings(JWT_SECRET=SECRETO_JWT_DE_EJEMPLO, _env_file=None)
+
+
+def test_la_configuracion_rechaza_el_placeholder_de_la_plantilla():
+    """Copiar `.env.example` sin editarlo no debe dejar la app forjable."""
+    with pytest.raises(ValidationError):
+        Settings(JWT_SECRET=SECRETO_JWT_DE_PLANTILLA, _env_file=None)
+
+
+def test_la_configuracion_rechaza_un_secreto_corto():
+    with pytest.raises(ValidationError):
+        Settings(JWT_SECRET="corto", _env_file=None)
+
+
+@pytest.mark.parametrize("escenario", ["falta", "vacio"])
+def test_la_configuracion_falla_sin_un_secreto_utilizable(
+    monkeypatch: pytest.MonkeyPatch, escenario: str
+):
+    """Sin default: la app no arranca en vez de usar un valor por defecto.
+
+    Se cubren los dos modos de "no hay secreto": la variable ausente (compose
+    interpola `${JWT_SECRET:-}` cuando falta el `.env`, asi que llega vacia) y la
+    variable presente pero vacia. El primero falla por campo requerido; el
+    segundo, por el largo minimo. Los dos deben impedir el arranque.
+    """
+    monkeypatch.delenv("JWT_SECRET", raising=False)
+    if escenario == "vacio":
+        monkeypatch.setenv("JWT_SECRET", "")
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None)
+
+
+def test_la_configuracion_acepta_un_secreto_generado():
+    generado = "v" * 43
+    config = Settings(JWT_SECRET=generado, _env_file=None)
+    assert config.JWT_SECRET == generado
+

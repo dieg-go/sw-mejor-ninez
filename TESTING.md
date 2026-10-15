@@ -6,7 +6,7 @@ lógica pura del frontend.
 
 | Capa | Runner | Pruebas | Estado |
 |------|--------|---------|--------|
-| Backend | `pytest` dentro de Docker | 818 | verde |
+| Backend | `pytest` dentro de Docker | 826 | verde |
 | Frontend | `vitest` | 226 (1 `expected fail`) | verde |
 
 Ninguna prueba toca la base de datos de desarrollo.
@@ -206,7 +206,7 @@ recrean en cada corrida.
 | `conftest.py` | — | Fixtures, aislamiento, siembra estática |
 | `factories.py` | — | Factorías HTTP: `crear_nna`, `crear_e2p`, `escenario_caso_cerrado`, … |
 | `test_health_cors_uploads.py` | 6 | `/health`, CORS permitido y rechazado, mount `/uploads` |
-| `test_auth.py` | 16 | Login, `/me`, token expirado, firma ajena, usuario inactivo o borrado, no-enumeración de usuarios |
+| `test_auth.py` | 24 | Login, `/me`, token expirado, firma ajena, usuario inactivo o borrado, no-enumeración de usuarios; **rechazo del secreto publicado y del forjado con él** |
 | `test_autorizacion.py` | 242 | 119 rutas × (sin token → 403, token inválido → 401); esquema Bearer en OpenAPI; ausencia de `DELETE` |
 | `test_nna.py` | 21 | CRUD, `estado_caso` del listado, paginación, alta del caso activo, duplicados de `run`/`id_sis`, edición con caso cerrado |
 | `test_casos.py` | 19 | Ciclo de vida del caso, un solo caso activo (409), cierre con fecha, reapertura, orden del listado |
@@ -501,6 +501,70 @@ quien lea el log del despliegue.
 
 **Prueba.** `test_seed.py::test_el_mensaje_final_del_seed_exagera_el_numero_de_notificaciones`.
 
+### B13 — RESUELTO: `JWT_SECRET` tenía un valor por defecto publicado en el repositorio
+
+`app/core/config.py` declaraba `JWT_SECRET: str = "cambiar-en-produccion-secreto-jwt"`
+y **nada lo sobrescribía**: `docker-compose.yml` no pasaba la variable y
+`.dockerignore` excluye `.env` de la imagen, así que el stack real firmaba con el
+valor del repositorio. `JWT_SECRET` es la única clave de firma del sistema
+(`HS256`), de modo que quien la conociera —cualquiera con el código— podía
+**forjar un token válido para un usuario real** y leer los datos de los NNA sin
+conocer ninguna contraseña.
+
+**Reproducido contra la API en vivo, no inferido.** Con el `id_usuario` real que
+devuelve `GET /api/auth/me`, un token firmado con el valor por defecto contra
+`GET /api/nna` devolvía **200 con los datos de los NNA**. La autenticación se
+anulaba por completo, y `get_current_user` no lo detenía porque el token era
+criptográficamente válido: solo comprueba que el usuario exista y esté activo.
+
+**Arreglo aplicado.**
+
+1. `JWT_SECRET: str` **sin default**. Si falta, `Settings()` falla al importar
+   `app.main`, así que el proceso no arranca. Es *fail-closed* y no depende de que
+   nadie recuerde configurar nada: el despliegue no puede quedar forjable en
+   silencio.
+2. Un `field_validator` rechaza los valores publicados en el repositorio (el
+   default histórico y el placeholder de `.env.example`) y los menores a 32
+   caracteres. Copiar `.env.example` sin editarlo **falla al arrancar** en vez de
+   dejar la app forjable.
+3. `docker-compose.yml` inyecta `JWT_SECRET=${JWT_SECRET:-}` en `backend`. El
+   valor vive en el `.env` de la raíz (ignorado por git), **nunca en la imagen**.
+   El servicio `backend-tests` recibe un secreto de test fijo para que la suite no
+   dependa del `.env` de quien la ejecuta.
+4. `.env.example` documenta el requisito y cómo generar el secreto
+   (`python -c "import secrets; print(secrets.token_urlsafe(48))"`).
+
+Se usa `${JWT_SECRET:-}` y no `${JWT_SECRET:?}` a propósito: el fallo ocurre en el
+validador de Python, por donde pasan todos los caminos, y no en la interpolación de
+Compose, que también corre para los servicios `ops` y `backup-tests` —que no
+importan `app` y no tienen nada que ver con JWT—.
+
+**Pruebas.** `test_auth.py`: `::test_un_token_forjado_con_el_secreto_publicado_es_rechazado`
+(el ataque exacto: firma con el valor del repo y exige 401),
+`::test_el_secreto_efectivo_no_es_ningun_valor_publicado`,
+`::test_la_configuracion_rechaza_el_secreto_de_ejemplo`,
+`::test_la_configuracion_rechaza_el_placeholder_de_la_plantilla`,
+`::test_la_configuracion_rechaza_un_secreto_corto`,
+`::test_la_configuracion_falla_sin_un_secreto_utilizable` (2 casos: variable ausente
+y variable vacía) y `::test_la_configuracion_acepta_un_secreto_generado`.
+
+**Verificado en vivo** (stack reconstruido, no solo la suite): el token forjado con
+el secreto viejo devuelve **401**; el login real devuelve **200**; el token legítimo
+lee los 3 NNA; un token firmado con otro secreto devuelve **401**; sin token sigue
+siendo **403** (convención de `HTTPBearer`). Además, con la variable vacía, en
+`''`, en el valor de ejemplo o en el placeholder, `import app.main` falla; con un
+secreto generado arranca.
+
+**Rotación.** Cambiar `JWT_SECRET` en el `.env` e invalida todos los tokens
+emitidos (los usuarios vuelven a entrar). No hay tokens de refresco ni revocación
+individual: eso sigue pendiente y pertenece al ítem 3 del roadmap.
+
+**Lo que este arreglo NO cierra.** El secreto deja de ser público, pero el sistema
+sigue **sin autorización por registro**: cualquier usuario autenticado es admin
+para todo (`test_autorizacion.py` solo comprueba que exista un token válido, no qué
+puede hacer). Eso es el ítem 3 del roadmap (multi-usuario + auditoría), no este
+defecto.
+
 ### F1 — `iniciales("   ")` devuelve cadena vacía, no el placeholder
 
 `iniciales()` comprueba `if (!nombre)`, y `"   "` es truthy. Tras el `trim()` la
@@ -624,6 +688,17 @@ cd ..; docker compose build frontend
 docker compose up -d backend
 docker exec sw-mejor-ninez-backend python -c "import app.main"
 (Invoke-WebRequest -Uri "http://127.0.0.1:8000/health" -UseBasicParsing).Content
+
+# 5b) El secreto de firma es obligatorio y fuerte (defecto B13)
+#     Todo lo que NO sea un secreto propio debe impedir el arranque:
+docker compose run --rm --no-deps --entrypoint python -e JWT_SECRET= backend `
+  -c "import app.main"                              # falla: 0 caracteres
+docker compose run --rm --no-deps --entrypoint python `
+  -e JWT_SECRET=cambiar-en-produccion-secreto-jwt backend -c "import app.main"   # falla
+docker compose run --rm --no-deps --entrypoint python `
+  -e JWT_SECRET=genera-el-tuyo-con-secrets-token-urlsafe-48 backend -c "import app.main"  # falla
+#     Y el ataque concreto: un token forjado con el valor viejo debe dar 401,
+#     no 200 con los datos de un NNA.
 
 # 6) La base de desarrollo quedó intacta
 docker exec sw-mejor-ninez-db psql -U postgres -d sw_mejor_ninez -At `

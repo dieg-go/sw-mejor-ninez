@@ -27,6 +27,12 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=postgres
       - DB_NAME=sw_mejor_ninez
+      # Sin default a proposito: el valor vive en el `.env` de la raiz (ignorado
+      # por git), no en la imagen (`.dockerignore` excluye `.env`). Un secreto
+      # publicado en el repo permite forjar tokens para usuarios reales.
+      # Si falta o queda vacio, `Settings()` lo rechaza al arrancar: ver
+      # `backend/app/core/config.py`.
+      - JWT_SECRET=${JWT_SECRET:-}
     ports:
       - "8000:8000"
     volumes:
@@ -68,6 +74,11 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=postgres
       - DB_NAME=sw_mejor_ninez_test
+      # Secreto de test, fijo a proposito: la suite corre contra una base
+      # desechable y no debe depender del `.env` de quien la ejecuta. No es un
+      # secreto real y no sirve contra el stack de desarrollo (cada uno tiene el
+      # suyo). Debe pasar la validacion de `config.py` (>= 32 caracteres).
+      - JWT_SECRET=secreto-solo-para-la-suite-de-pruebas-no-usar-en-produccion
     depends_on:
       db:
         condition: service_healthy

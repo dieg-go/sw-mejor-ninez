@@ -6,12 +6,34 @@ Monorepo: Next.js 16 frontend + FastAPI backend + PostgreSQL 17.
 ## Quickstart
 
 ```bash
+cp .env.example .env            # REQUIRED: set your own JWT_SECRET (see below)
 docker compose up -d --build    # http://localhost:3000
 ```
 
 This starts all three services (db, backend, frontend), runs migrations, and seeds sample data. Access the app at `http://localhost:3000` and the API at `http://localhost:8000`.
 
 Default admin: `admin@mejorninez.cl` / `admin123`
+
+### The backend does not start without `JWT_SECRET` (on purpose)
+
+`JWT_SECRET` is the only key that signs the JWTs: whoever knows it can mint a valid
+token for any user and read the children's data without a password. It used to have
+a default value **in this repository**, which meant anyone with the code could do
+exactly that against the running system.
+
+So there is no default any more. The app refuses to start if the variable is
+missing or weak, instead of silently signing with a published secret. Generate one:
+
+```bash
+python -c "import secrets; print(secrets.token_urlsafe(48))"
+```
+
+Put it in the **root** `.env` (gitignored, and excluded from the image by
+`backend/.dockerignore` — the secret is never baked into a Docker image). Changing
+it invalidates every issued token, so users simply log in again.
+
+`.env.example` is a tracked template: copy it, then edit it. Copying it *without*
+editing fails loudly, because the placeholder is rejected too.
 
 ## Structure
 

@@ -17,10 +17,20 @@ Monorepo: Next.js 16 frontend + FastAPI backend + PostgreSQL 17.
 all 45 backend modules import (`python -c "import app.main"` inside the built image); `--frozen-lockfile`
 passes. So the checkpoint is a *buildable, importable* baseline.
 
-**Test suite (added after the checkpoint)**: 818 backend tests (pytest in Docker) + 226 frontend tests
+**Test suite (added after the checkpoint)**: 826 backend tests (pytest in Docker) + 226 frontend tests
 (Vitest), all green. The frontend has 1 deliberately-failing test that documents a known defect; the
 backend has none today. See `TESTING.md` for the full inventory, the isolation design, and the defect
 list. Since 2026-09 the frontend also has **component tests** (3 páginas + el componente `FileUpload`).
+
+**Auth secret is now fail-closed** (defect B13, fixed — see `TESTING.md`). `JWT_SECRET` used to
+default to a value published in this repo and nothing overrode it, so the running stack signed tokens
+with a public key: forging a token for a real user id returned 200 with NNA data, with no password.
+`JWT_SECRET` now has **no default** (a missing value stops the app from importing), a validator
+rejects the published/example values and anything under 32 chars, and the real secret comes from the
+**root `.env`** (gitignored, not baked into the image — `.dockerignore` excludes it). `.env.example`
+is tracked; copy it and generate your own. **A deploy without that file does not start** — that is
+intentional. Note this closes the *forgery* hole only: there is still **no per-record authorization**
+(any authenticated user is a full admin), which is roadmap item 3.
 
 **Fresh deploys work**: the migration chain builds a database from scratch (defect B1, fixed — see
 `TESTING.md`). `alembic upgrade head` + `seed.py` on an empty database now produces a working
@@ -55,8 +65,15 @@ migrated. That is why B1 hid for so long: nobody ran the chain locally. It was c
 ## Quickstart
 
 ```bash
+cp .env.example .env            # y pon tu propio JWT_SECRET (obligatorio: la app no arranca sin el)
 docker compose up -d --build    # http://localhost:3000
 ```
+
+**Un clon nuevo no arranca el backend sin el `.env` de la raíz**, a propósito: sin
+`JWT_SECRET` la app se niega a importar en vez de firmar tokens con un secreto
+publicado (defecto B13). El valor no se commitea ni se hornea en la imagen
+(`.dockerignore` excluye `.env`). Genera uno con
+`python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 
 ## Commands
 
@@ -176,7 +193,11 @@ backups/                   # Destino de los respaldos (contenido ignorado por gi
 - Alembic: use `python -m alembic` (not bare `alembic`). Needs running PostgreSQL. `alembic.ini` has a hardcoded URL, but `env.py` overrides it with `settings.database_url_sync` from config — the `.env` file or Docker env vars control the real connection.
 - **Auto-migration**: `backend/entrypoint.sh` runs `alembic upgrade head` + `python seed.py` before starting uvicorn.
 - **Migrations (3, chained)**: `0b733fafb9a6` (initial — the pre-`Caso` schema as **frozen explicit DDL**; it must NOT use `SQLModel.metadata.create_all`, see `TESTING.md` defect B1) → `3f2e134a5977` (caso grouping) → `bbf68836b0d8` (caso hardening: NOT NULL + composite FK, head). To add tables, update models and generate a new migration. The chain builds a database from scratch, so a fresh deploy and a `pg_dump` restore into a clean database both work.
-- `.env` lives in `backend/`, not repo root. Run `uvicorn` from `backend/` so pydantic-settings finds it. Docker Compose sets env vars directly (DB_HOST=db, etc.) which override `.env`.
+- `.env` for the **Docker stack lives in the repo root** (gitignored; Compose interpolation): it
+  currently holds only `JWT_SECRET`. `backend/.env` is separate and only for running uvicorn locally
+  (hot-reload); Docker never reads it because `.dockerignore` excludes it. Run `uvicorn` from
+  `backend/` so pydantic-settings finds it. Docker Compose sets env vars directly (DB_HOST=db, etc.)
+  which override `.env`.
 - All PKs are UUID (`default_factory=uuid.uuid4`). Omit when creating.
 - `tiene_antecedentes_penales` on Familiar is **denormalized** — must update when adding/removing `AntecedentesPenales`.
 
@@ -294,7 +315,7 @@ accesibilidad. Lo que queda, para no creer que está resuelto:
 - **Next.js 16 async params**: dynamic route params are `Promise<{ id: string }>`, consumed with `use(params)`.
 - **CORS**: restricted to `http://localhost:3000` only.
 - **pnpm `--ignore-scripts`** in Docker builds — skips postinstall hooks. If adding a dep needing postinstall, remove the flag.
-- **Tests**: 818 backend (pytest, inside Docker) + 226 frontend (Vitest). See `TESTING.md`. The
+- **Tests**: 826 backend (pytest, inside Docker) + 226 frontend (Vitest). See `TESTING.md`. The
   backend service is `backend-tests` under the Compose profile `test`; the frontend suite is
   `pnpm test`. Test files must not be placed under `frontend/src/app/` (Next's route scanner).
   The frontend suite defaults to the `node` environment; a component test opts into jsdom with a
@@ -349,3 +370,11 @@ From a full-repo ponytail audit. Do before writing any new nna/familiar page. Ra
 - **Backend**: `app/core/security.py` — bcrypt for password hashing, python-jose for JWT. `get_current_user` FastAPI dependency reads user from DB on each request. `Usuario` model in `app/models/usuario.py`. Auth routes in `app/api/routes/auth.py` (public, no auth required).
 - **Frontend**: JWT stored in `localStorage` as `auth_token`. `src/lib/auth.ts` — `login()`, `logout()`, `getToken()`, `isAuthenticated()`. API client auto-attaches Bearer token and redirects to `/login` on 401. Login page at `/login`. Header shows nav links + user name only when authenticated.
 - **Default admin**: `admin@mejorninez.cl` / `admin123` (created by seed if no users exist).
+- **`JWT_SECRET` is mandatory and validated** (`app/core/config.py`). It has **no default**: if the
+  variable is missing or is one of the values published in the repo, or is shorter than 32 chars,
+  `Settings()` raises at import time and the app does not start. The real value lives in the root
+  `.env` (gitignored; injected by Compose as `JWT_SECRET=${JWT_SECRET:-}`), never in the image.
+  `.env.example` is the tracked template. `backend-tests` gets a fixed test-only secret so the suite
+  stays hermetic. **Rotating it invalidates all issued tokens.** Do not reintroduce a default here:
+  a default secret means anyone with the code can forge a token for a real user (that was defect
+  B13, verified live: forged token → `200` with real NNA data).
