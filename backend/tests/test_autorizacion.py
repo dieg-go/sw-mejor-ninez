@@ -134,6 +134,9 @@ RUTAS_PROTEGIDAS = [
     ("GET", "/api/vinculo-nna/" + ID),
     ("PUT", "/api/vinculo-nna/" + ID),
     ("POST", "/api/upload/docs"),
+    # La descarga de un archivo subido tambien exige token: era el agujero del
+    # mount estatico, que resolvia la peticion por fuera de las dependencias.
+    ("GET", "/uploads/00000000000000000000000000000000.pdf"),
 ]
 
 RUTAS_PUBLICAS = [

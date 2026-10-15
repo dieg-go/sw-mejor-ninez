@@ -1,13 +1,13 @@
 # TESTING.md — Suite de pruebas de SW Mejor Niñez
 
-Documentación viva de la suite de pruebas. Cubre las 122 operaciones de la API
-(69 rutas), las reglas de negocio transversales, las migraciones, el seed y la
+Documentación viva de la suite de pruebas. Cubre las 123 operaciones de la API
+(70 rutas), las reglas de negocio transversales, las migraciones, el seed y la
 lógica pura del frontend.
 
 | Capa | Runner | Pruebas | Estado |
 |------|--------|---------|--------|
-| Backend | `pytest` dentro de Docker | 826 | verde |
-| Frontend | `vitest` | 226 (1 `expected fail`) | verde |
+| Backend | `pytest` dentro de Docker | 856 | verde |
+| Frontend | `vitest` | 234 (1 `expected fail`) | verde |
 
 Ninguna prueba toca la base de datos de desarrollo.
 
@@ -205,9 +205,9 @@ recrean en cada corrida.
 |---------|---------|-----------|
 | `conftest.py` | — | Fixtures, aislamiento, siembra estática |
 | `factories.py` | — | Factorías HTTP: `crear_nna`, `crear_e2p`, `escenario_caso_cerrado`, … |
-| `test_health_cors_uploads.py` | 6 | `/health`, CORS permitido y rechazado, mount `/uploads` |
+| `test_health_cors_uploads.py` | 6 | `/health`, CORS permitido y rechazado, `/uploads` autenticado |
 | `test_auth.py` | 24 | Login, `/me`, token expirado, firma ajena, usuario inactivo o borrado, no-enumeración de usuarios; **rechazo del secreto publicado y del forjado con él** |
-| `test_autorizacion.py` | 242 | 119 rutas × (sin token → 403, token inválido → 401); esquema Bearer en OpenAPI; ausencia de `DELETE` |
+| `test_autorizacion.py` | 244 | 121 rutas × (sin token → 403, token inválido → 401); esquema Bearer en OpenAPI; ausencia de `DELETE` |
 | `test_nna.py` | 21 | CRUD, `estado_caso` del listado, paginación, alta del caso activo, duplicados de `run`/`id_sis`, edición con caso cerrado |
 | `test_casos.py` | 19 | Ciclo de vida del caso, un solo caso activo (409), cierre con fecha, reapertura, orden del listado |
 | `test_caso_cerrado.py` | 49 | Matriz 409 de las 10 tablas agrupadas + notificaciones y comentarios NCFAS; contrato de las entidades NNA-level; altas que abren caso nuevo |
@@ -220,7 +220,7 @@ recrean en cada corrida.
 | `test_discapacidades.py` | 14 | Discapacidad del NNA y del adulto |
 | `test_antecedentes.py` | 19 | Salud, escolar, familiar (agrupados) y vínculo familiar (no agrupado) |
 | `test_vinculos_nna.py` | 14 | Vínculo entre NNA: orden forzado, visibilidad bidireccional, duplicados |
-| `test_upload.py` | 31 | 10 extensiones permitidas, 7 prohibidas, límite de 10 MB, nombre en disco como UUID, `/uploads` público |
+| `test_upload.py` | 59 | 10 extensiones permitidas, 7 prohibidas, límite de 10 MB, nombre en disco como UUID, lista blanca del nombre al descargar (travesía, rutas absolutas, extensiones prohibidas), `/uploads` **exige token** |
 | `test_e2p_questions.py` | 39 | `GET /api/e2p/versions/{rango}`: 8 rangos, numeración de ítems, `versions/1` → 404 |
 | `test_e2p_crud.py` | 25 | Cabecera, sellado de `id_caso`, normalización de respuestas, reescritura idempotente |
 | `test_e2p_scoring.py` | 34 | Tabla de verdad de `_determinar_resultado`, clasificación por baremos, colapso de `0-3_meses`, endpoint de puntaje |
@@ -247,7 +247,7 @@ Depende de que la suite haya corrido antes (la base de pruebas la crea
 | `utils.test.ts` | 22 | `cn`, `calcularEdad` (incluido el corrimiento de zona horaria), `iniciales` |
 | `catalogos.test.ts` | 13 | `detectTipoCausa` y los cinco catálogos |
 | `auth.test.ts` | 18 | `getToken`/`getUser`/`isAuthenticated`, `login` (token + `/me`), `logout` |
-| `api.test.ts` | 61 | Bearer, manejo de 401/403, y tabla dirigida por datos con la ruta y el método HTTP de 45 grupos de métodos del cliente |
+| `api.test.ts` | 69 | Bearer, manejo de 401/403, descarga autenticada de adjuntos como blob (`abrir`), y tabla dirigida por datos con la ruta y el método HTTP de 45 grupos de métodos del cliente |
 | `nna-resumen-utils.test.ts` | 24 | `diasDesde` y `getAlertaResumen` (verde/rojo/naranja y su precedencia) |
 | `e2p-utils.test.ts` | 42 | `ageToRangoEtario` y `edadEnMeses`: los 16 bordes de mes, cobertura de 0 a 204 meses, fechas inválidas, etiquetas |
 | `ncfas-utils.test.ts` | 18 | `isDimensionVisible`, `makeItemKey`, `buildEmptyRespuestas` |
@@ -485,14 +485,70 @@ prueba lo fija.
 
 **Prueba.** `test_familiares.py::test_el_flag_tiene_antecedentes_penales_no_se_recalcula`.
 
-### B11 — Los uploads son públicos
+### B11 — RESUELTO: los uploads eran públicos
 
-`/uploads/*` se monta como `StaticFiles` sin dependencia de autenticación:
-cualquiera con la URL descarga el documento, sin token. El nombre es un UUID
-(no enumerable), pero para documentos de NNA la decisión merece revisión
+`/uploads/*` se montaba como `StaticFiles` sin dependencia de autenticación:
+cualquiera con la URL descargaba el documento, sin token. El nombre es un UUID
+(no enumerable), pero para documentos de NNA la decisión merecía revisión
 explícita.
 
-**Prueba.** `test_upload.py::test_los_uploads_son_publicos_sin_token`.
+**Por qué no lo detectó la suite.** El único test que lo cubría pedía a la vez
+los fixtures `client` y `auth_client`, y `auth_client` **muta `client.headers`**
+(son el mismo objeto). La petición viajaba con token, así que la prueba
+afirmaba `200` sobre un acceso que en realidad nunca fue anónimo. Se reescribió
+para pedir solo `client` y escribir el archivo directo en disco.
+
+**Arreglo aplicado.**
+
+1. Se elimina el `app.mount("/uploads", StaticFiles(...))` de `app/main.py`. Un
+   montaje resuelve la petición **por fuera del enrutador**, así que no ejecuta
+   las dependencias y `get_current_user` nunca corría. Se reemplaza por
+   `uploads_router` (`APIRouter(prefix="/uploads")`), registrado en `routers` y
+   por tanto protegido como el resto.
+2. La ruta se mantiene **idéntica** (`/uploads/<nombre>`) a propósito: la base ya
+   guarda esas cadenas en `url_documento`, `url_documentacion_ingreso`,
+   `url_documento_adjunto` y `url_informe_hijo`, y cambiar la forma obligaría a
+   migrar datos sin ganar nada. Solo cambia *quién puede leer*.
+3. El nombre se valida con una **lista blanca** (`NOMBRE_ARCHIVO_VALIDO`:
+   UUID hex de 32 + extensión permitida), no se sanea. `../`, rutas absolutas y
+   subdirectorios no coinciden y terminan en 404 sin tocar el disco. La lista de
+   extensiones se deriva de `ALLOWED_EXTENSIONS` para que no pueda
+   desincronizarse.
+4. `FileResponse(..., filename=...)` deja `Content-Disposition: attachment`, así
+   que un archivo subido no se renderiza como HTML/script en el origen propio.
+5. En el frontend, un `<a href>` **no puede mandar** la cabecera `Authorization`.
+   Se agrega `api.upload.abrir(url)`, que baja el archivo con `fetch` y el Bearer
+   y lo abre como blob local (`<DocumentoAdjunto>` en las 3 páginas que
+   enlazaban documentos). Se descartó pasar el token por query string: un token
+   de 8 horas con acceso total quedaría en logs, historial y `Referer`, o sea
+   cambiar un agujero por otro.
+6. Se conservan los rewrites de `next.config.ts`: en Docker el navegador pide
+   `/uploads/...` relativo y Next lo proxya al backend **con** el header.
+
+**Verificado contra la API en vivo** (no inferido): el JPEG real del volumen
+(2.686.221 bytes) → sin token **403** (30 bytes de cuerpo), token inválido
+**401**, con token **200** con los 2.686.221 bytes exactos y
+`Content-Disposition: attachment`; `informe_hijo_ana.pdf` (nombre sembrado,
+fuera de la lista blanca) → 404; el mismo ciclo a través del proxy de Next →
+403 sin token / 200 con token.
+
+**Pruebas.** `test_upload.py::test_los_uploads_ya_no_son_publicos_sin_token`,
+`::test_la_descarga_con_token_invalido_devuelve_401`,
+`::test_la_descarga_autenticada_devuelve_los_mismos_bytes`,
+`::test_la_descarga_va_como_adjunto_y_no_se_renderiza`,
+`::test_la_descarga_de_un_archivo_inexistente_devuelve_404`,
+`::test_un_nombre_fuera_de_la_lista_blanca_se_rechaza` (12 casos),
+`::test_el_patron_rechaza_travesia_y_extensiones_prohibidas` (11 casos, a nivel
+de patrón porque un cliente HTTP normaliza `../` antes de enviar),
+`::test_el_patron_de_nombres_coincide_con_lo_que_genera_la_subida`;
+`test_autorizacion.py` incorpora `GET /uploads/<nombre>` a `RUTAS_PROTEGIDAS`;
+`frontend/tests/api.test.ts` cubre `abrir` (Bearer en cabecera y no en la URL,
+ambas formas de URL, apertura de la pestaña, errores 403/404/401 y que el blob
+no se revoque antes de tiempo).
+
+**Límite.** Cualquier usuario autenticado puede leer cualquier adjunto: sigue
+sin haber autorización por registro (roadmap ítem 3). Esto cierra el acceso
+**anónimo**, no el de un usuario con cuenta.
 
 ### B12 — `seed.py` exagera en su mensaje final
 
@@ -722,6 +778,7 @@ docker compose run -d --name restorecheck-app -p 8001:8000 `
   -e DB_NAME=sw_mejor_ninez_restorecheck backend uvicorn app.main:app --host 0.0.0.0 --port 8000
 #   y luego: POST http://127.0.0.1:8001/api/auth/login con admin@mejorninez.cl / admin123
 #   debe devolver access_token; /uploads/<uuid>.<ext> debe servir el adjunto
+#   CON el token y rechazarlo SIN el (403): los uploads ya no son publicos
 docker rm -f restorecheck-app
 docker exec sw-mejor-ninez-db psql -U postgres -d postgres `
   -c 'DROP DATABASE IF EXISTS sw_mejor_ninez_restorecheck WITH (FORCE)'

@@ -728,6 +728,77 @@ export const api = {
   },
 
   upload: {
+    /**
+     * Abre un documento subido en una pestana nueva.
+     *
+     * Los archivos ya no son publicos: hay que pedirlos con el token, y un
+     * `<a href>` no puede mandar la cabecera `Authorization`. Por eso se bajan
+     * con `fetch`, se convierten en un blob local y se abre ese blob.
+     *
+     * Acepta las dos formas que hay en la base: relativa (`/uploads/<uuid>.pdf`,
+     * como la guarda el deploy en Docker, donde `API_BASE` es `/api`) y absoluta
+     * (`http://host/uploads/...`, como la guarda el desarrollo local).
+     */
+    abrir: async (url: string): Promise<void> => {
+      // La pestana se abre ANTES de la descarga, de forma sincrona: si se abriera
+      // despues del `await`, el navegador ya no veria un gesto del usuario y el
+      // bloqueador de ventanas emergentes la mataria.
+      //
+      // Ojo: NO se le pasa la opcion `noopener`, porque en ese caso `window.open`
+      // devuelve `null` (spec HTML) y se perderia el handle para poder escribir la
+      // URL del blob. Se anula `opener` a mano, que corta el reverse tabnabbing
+      // igual de bien.
+      const ventana = window.open("", "_blank");
+      if (ventana) ventana.opener = null;
+
+      const token = typeof window !== "undefined" ? localStorage.getItem(AUTH_TOKEN_KEY) : null;
+      const headers: Record<string, string> = {};
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+
+      const cerrar = () => {
+        if (ventana) ventana.close();
+      };
+
+      let res: Response;
+      try {
+        res = await fetch(url, { headers });
+      } catch {
+        cerrar();
+        throw new Error("No se pudo abrir el documento");
+      }
+
+      if (res.status === 401) {
+        cerrar();
+        if (typeof window !== "undefined") {
+          localStorage.removeItem("auth_token");
+          localStorage.removeItem("auth_user");
+          window.location.href = "/login";
+        }
+        throw new Error("Sesión expirada");
+      }
+      if (!res.ok) {
+        cerrar();
+        throw new Error(
+          res.status === 404
+            ? "El documento ya no está disponible"
+            : "No se pudo abrir el documento",
+        );
+      }
+
+      const blobUrl = URL.createObjectURL(await res.blob());
+      if (ventana) {
+        ventana.location.href = blobUrl;
+      } else {
+        // Ventana bloqueada: se abre en la pestana actual, que es la unica salida
+        // que deja el navegador. La URL del blob no sirve para compartir ni
+        // recargar; el usuario vuelve con "atras".
+        window.location.href = blobUrl;
+      }
+      // El blob se libera solo; si se revocara antes de que la pestana nueva
+      // termine de leerlo, se veria una pagina en blanco.
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+    },
+
     docs: async (file: File): Promise<{ url: string; filename: string }> => {
       const formData = new FormData();
       formData.append("file", file);

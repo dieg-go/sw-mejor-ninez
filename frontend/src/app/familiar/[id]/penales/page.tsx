@@ -11,6 +11,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { Empty } from "@/components/ui/empty";
 import { TextField } from "@/components/ui/form-field";
 import { FileUpload } from "@/components/ui/file-upload";
+import { DocumentoAdjunto } from "@/components/documento-adjunto";
 
 const DEFAULT = { descripcion: "", url_documento_adjunto: "" };
 
@@ -163,14 +164,10 @@ export default function PenalesPage({ params }: { params: Promise<{ id: string }
                       <Badge variant="destructive" className="mb-2">Antecedente penal</Badge>
                       <p className="text-sm">{item.descripcion || "\u2014"}</p>
                       {item.url_documento_adjunto && (
-                        <a
-                          href={item.url_documento_adjunto}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-primary underline text-xs mt-1 inline-block"
-                        >
-                          Ver documento
-                        </a>
+                        <DocumentoAdjunto
+                          url={item.url_documento_adjunto}
+                          className="mt-1 text-xs"
+                        />
                       )}
                     </div>
                     <Button variant="ghost" size="icon" aria-label={`Editar antecedente penal${item.descripcion ? `: ${item.descripcion}` : ""}`} onClick={() => startEdit(item)}><PencilIcon className="size-4" /></Button>

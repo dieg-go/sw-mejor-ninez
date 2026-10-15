@@ -65,7 +65,7 @@ from app.api.routes.antecedentes import (
     salud_router,
 )
 from app.api.routes.auth import auth_router
-from app.api.routes.upload import router as upload_router
+from app.api.routes.upload import router as upload_router, uploads_router
 from app.api.routes.solicitante import router as solicitante_router
 from app.api.routes.establecimiento import router as establecimiento_router
 from app.api.routes.centro_salud import router as centro_salud_router
@@ -130,4 +130,5 @@ routers = [
     vinculo_nna_router,
     vinculo_nna_item_router,
     upload_router,
+    uploads_router,
 ]

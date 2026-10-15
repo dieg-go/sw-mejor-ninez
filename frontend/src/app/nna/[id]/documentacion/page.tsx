@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { SelectItem } from "@/components/ui/select";
 import { DateField, SelectField, TextField } from "@/components/ui/form-field";
 import { FileUpload } from "@/components/ui/file-upload";
+import { DocumentoAdjunto } from "@/components/documento-adjunto";
 
 function formatDate(iso: string | null) {
   if (!iso) return "—";
@@ -220,7 +221,7 @@ export default function DocumentacionPage({
                       <div><span className="text-xs text-muted-foreground">Fecha: </span>{formatDate(item.fecha_recepcion)}</div>
                       <div><span className="text-xs text-muted-foreground">Estado: </span>{item.estado_recepcion ? <Badge variant="secondary">Recibido</Badge> : <Badge variant="outline">Pendiente</Badge>}</div>
                       {item.observacion && <div className="col-span-2"><span className="text-xs text-muted-foreground">Obs: </span>{item.observacion}</div>}
-                      {item.url_documentacion_ingreso && <div className="col-span-3"><span className="text-xs text-muted-foreground">URL: </span><a href={item.url_documentacion_ingreso} target="_blank" rel="noopener noreferrer" className="text-primary underline text-xs">{item.url_documentacion_ingreso}</a></div>}
+                      {item.url_documentacion_ingreso && <div className="col-span-3"><span className="text-xs text-muted-foreground">Documento: </span><DocumentoAdjunto url={item.url_documentacion_ingreso} className="text-xs" /></div>}
                     </div>
                     {!isClosed && <Button variant="ghost" size="icon" aria-label={`Editar documento${item.tipo_documento ? `: ${item.tipo_documento}` : ""}`} onClick={() => startEdit(item)}><PencilIcon className="size-4" /></Button>}
                   </div>

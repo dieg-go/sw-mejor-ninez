@@ -1,16 +1,21 @@
-"""Pruebas de ``POST /api/upload/docs`` y del servido estatico.
+"""Pruebas de ``POST /api/upload/docs`` y de ``GET /uploads/<nombre>``.
 
-Se comprueban las tres rejas del endpoint: extension permitida, tamano maximo
-de 10 MB y autenticacion. El nombre en disco es un UUID, sin relacion con el
-nombre original, y el nombre original no se sanea (solo se guarda en la
-respuesta).
+Se comprueban las tres rejas del endpoint de subida: extension permitida,
+tamano maximo de 10 MB y autenticacion. El nombre en disco es un UUID, sin
+relacion con el nombre original, y el nombre original no se sanea (solo se
+guarda en la respuesta).
+
+La descarga tambien exige token: los archivos ya no se sirven con un
+`StaticFiles` (ver `test_los_uploads_ya_no_son_publicos_sin_token`).
 """
 
+import uuid
 from pathlib import Path
 
 import pytest
 from httpx import AsyncClient
 
+from app.api.routes.upload import ALLOWED_EXTENSIONS, NOMBRE_ARCHIVO_VALIDO
 from app.core.config import settings
 
 MAX_SIZE = 10 * 1024 * 1024
@@ -214,15 +219,153 @@ async def test_un_nombre_con_travesia_de_directorios_no_escapa_del_directorio(
         _limpiar(url)
 
 
-async def test_los_uploads_son_publicos_sin_token(client: AsyncClient, auth_client: AsyncClient):
+async def test_los_uploads_ya_no_son_publicos_sin_token(client: AsyncClient):
+    """Regresion del defecto del mount estatico: sin token no se lee un archivo.
+
+    Antes este test afirmaba lo contrario (200 sin token), porque *era* el
+    comportamiento del `StaticFiles`. El montaje resolvia la peticion por fuera
+    del enrutador, asi que `get_current_user` nunca corria y cualquiera con la
+    URL leia documentos de NNA.
+
+    Ojo con el cliente: el fixture `auth_client` muta `client.headers` (son el
+    mismo objeto), asi que este test pide **solo** `client` y escribe el archivo
+    directo en disco. Pedir `auth_client` haria que la peticion viaje con token
+    y la prueba no probaria nada — que es exactamente por lo que el agujero
+    sobrevivio a la suite.
+    """
+    nombre = f"{uuid.uuid4().hex}.pdf"
+    ruta = Path(settings.UPLOAD_DIR, nombre)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_bytes(b"documento de un nna")
+    try:
+        res = await client.get(f"/uploads/{nombre}")
+        # HTTPBearer sin cabecera responde 403 (convencion del proyecto).
+        assert res.status_code == 403, res.text
+        assert res.content != b"documento de un nna"
+    finally:
+        ruta.unlink(missing_ok=True)
+
+
+async def test_la_descarga_con_token_invalido_devuelve_401(client: AsyncClient):
+    nombre = f"{uuid.uuid4().hex}.pdf"
+    ruta = Path(settings.UPLOAD_DIR, nombre)
+    ruta.parent.mkdir(parents=True, exist_ok=True)
+    ruta.write_bytes(b"contenido")
+    try:
+        res = await client.get(
+            f"/uploads/{nombre}", headers={"Authorization": "Bearer token-falso"}
+        )
+        assert res.status_code == 401
+    finally:
+        ruta.unlink(missing_ok=True)
+
+
+async def test_la_descarga_autenticada_devuelve_los_mismos_bytes(
+    auth_client: AsyncClient,
+):
+    """El contenido servido es identico al subido, byte a byte."""
+    contenido = bytes(range(256)) * 4
     subida = await auth_client.post(
-        "/api/upload/docs", files={"file": ("publico.pdf", b"dato", "application/pdf")}
+        "/api/upload/docs", files={"file": ("binario.pdf", contenido, "application/pdf")}
     )
     url = subida.json()["url"]
     try:
-        # Sin cabecera de autorizacion: el mount estatico no esta protegido.
-        res = await client.get(url)
+        res = await auth_client.get(url)
         assert res.status_code == 200
-        assert res.content == b"dato"
+        assert res.content == contenido
     finally:
         _limpiar(url)
+
+
+async def test_la_descarga_va_como_adjunto_y_no_se_renderiza(
+    auth_client: AsyncClient,
+):
+    """`Content-Disposition: attachment` evita renderizar HTML desde el origen.
+
+    Con `inline`, un archivo subido con extension permitida podria ejecutarse en
+    el origen de la aplicacion en vez de descargarse.
+    """
+    subida = await auth_client.post(
+        "/api/upload/docs", files={"file": ("doc.pdf", b"%PDF-1.4", "application/pdf")}
+    )
+    url = subida.json()["url"]
+    try:
+        res = await auth_client.get(url)
+        assert res.status_code == 200
+        assert res.headers["content-disposition"].startswith("attachment")
+    finally:
+        _limpiar(url)
+
+
+async def test_la_descarga_de_un_archivo_inexistente_devuelve_404(
+    auth_client: AsyncClient,
+):
+    """Nombre valido pero sin archivo en disco: 404, no 500 ni listado."""
+    res = await auth_client.get(f"/uploads/{uuid.uuid4().hex}.pdf")
+    assert res.status_code == 404
+
+
+@pytest.mark.parametrize(
+    "nombre",
+    [
+        pytest.param("informe_hijo_ana.pdf", id="nombre-sembrado-de-la-base"),
+        pytest.param("../../etc/passwd", id="travesia-con-barras"),
+        pytest.param("..%2f..%2fetc%2fpasswd", id="travesia-codificada"),
+        pytest.param("/etc/passwd", id="ruta-absoluta"),
+        pytest.param("sub/dir/archivo.pdf", id="subdirectorio"),
+        pytest.param("abc123.exe", id="extension-prohibida"),
+        pytest.param("abc123.svg", id="svg-que-era-publico"),
+        pytest.param("abc123", id="sin-extension"),
+        pytest.param(f"{uuid.uuid4().hex.upper()}.pdf", id="hex-en-mayusculas"),
+        pytest.param(f"{uuid.uuid4().hex}.pdf.exe", id="extension-doble"),
+        pytest.param(f"{uuid.uuid4().hex[:-1]}.pdf", id="hex-corto"),
+        pytest.param(f"{uuid.uuid4().hex}b.pdf", id="hex-largo"),
+    ],
+)
+async def test_un_nombre_fuera_de_la_lista_blanca_se_rechaza(
+    auth_client: AsyncClient, nombre: str
+):
+    """La lista blanca es el control de acceso al disco: lo que no calza, 404.
+
+    No se sanean los nombres; se rechazan. Por eso ninguna de estas formas
+    (travesia, ruta absoluta, extension no permitida) llega a tocar el sistema
+    de archivos.
+    """
+    res = await auth_client.get("/uploads/" + nombre)
+    assert res.status_code == 404, f"{nombre} -> {res.status_code}"
+
+
+def test_el_patron_de_nombres_coincide_con_lo_que_genera_la_subida():
+    """La lista blanca acepta exactamente lo que produce `POST /api/upload/docs`.
+
+    Si `ALLOWED_EXTENSIONS` crece, el patron crece con el: la lista de
+    extensiones se deriva de esa constante, no se repite a mano.
+    """
+    for extension in ALLOWED_EXTENSIONS:
+        assert NOMBRE_ARCHIVO_VALIDO.match(f"{uuid.uuid4().hex}{extension}"), extension
+
+
+@pytest.mark.parametrize(
+    "nombre",
+    [
+        "../../etc/passwd",
+        "..\\..\\windows\\win.ini",
+        "/etc/passwd",
+        "/uploads/" + uuid.uuid4().hex + ".pdf",
+        "sub/dir/archivo.pdf",
+        "informe_hijo_ana.pdf",
+        "abc123.exe",
+        "abc123.svg",
+        "abc123",
+        uuid.uuid4().hex.upper() + ".pdf",
+        uuid.uuid4().hex + ".pdf.exe",
+    ],
+)
+def test_el_patron_rechaza_travesia_y_extensiones_prohibidas(nombre: str):
+    """El control vive en el patron, no en el enrutador.
+
+    Se comprueba aqui, sin HTTP, porque un cliente HTTP normaliza ``../`` en la
+    URL antes de enviarla: por esa via la peticion ni siquiera llega a la ruta,
+    y la prueba no diria nada del filtro real.
+    """
+    assert NOMBRE_ARCHIVO_VALIDO.match(nombre) is None, nombre

@@ -17,10 +17,20 @@ Monorepo: Next.js 16 frontend + FastAPI backend + PostgreSQL 17.
 all 45 backend modules import (`python -c "import app.main"` inside the built image); `--frozen-lockfile`
 passes. So the checkpoint is a *buildable, importable* baseline.
 
-**Test suite (added after the checkpoint)**: 826 backend tests (pytest in Docker) + 226 frontend tests
+**Test suite (added after the checkpoint)**: 856 backend tests (pytest in Docker) + 234 frontend tests
 (Vitest), all green. The frontend has 1 deliberately-failing test that documents a known defect; the
 backend has none today. See `TESTING.md` for the full inventory, the isolation design, and the defect
 list. Since 2026-09 the frontend also has **component tests** (3 páginas + el componente `FileUpload`).
+
+**Uploads are no longer public** (defect B11, fixed — see `TESTING.md`). `/uploads/*` used to be an
+`app.mount(StaticFiles(...))`, and a mount resolves the request *outside* the router, so
+`get_current_user` never ran: anyone with the URL read a child's documents without a token. It is now
+a router (`uploads_router`) registered with the rest, so it requires the token like every other route,
+and `nombre` is validated against an allowlist (UUID + permitted extension) rather than sanitized. The
+path shape is unchanged on purpose (the DB stores those exact strings). The frontend can no longer use
+`<a href>` — an anchor cannot send an `Authorization` header — so `api.upload.abrir()` downloads with
+`fetch` and opens the blob. Note this closes the *anonymous* hole only: any authenticated user can
+still read any attachment (no per-record authorization, roadmap item 3).
 
 **Auth secret is now fail-closed** (defect B13, fixed — see `TESTING.md`). `JWT_SECRET` used to
 default to a value published in this repo and nothing overrode it, so the running stack signed tokens
@@ -143,7 +153,7 @@ browser E2E, coverage gates.
 backend/
   main.py                  # Shim: re-exports from app.main (so both `uvicorn main:app` and `uvicorn app.main:app` work)
   app/
-    main.py                # FastAPI app, CORS (localhost:3000 only), /health, static uploads mount
+    main.py                # FastAPI app, CORS (localhost:3000 only), /health; includes routers (all but auth behind get_current_user)
     api/routes/            # One file per domain; __init__.py aggregates all routers
     models/                # SQLModel tables (__tablename__ matches class name)
     schemas/               # Pydantic v2: *Base/*Create/*Update/*Read per entity
@@ -276,7 +286,7 @@ docker exec sw-mejor-ninez-db psql -U postgres -d sw_mejor_ninez \
 ### Backend patterns
 - **Services**: class-based for NNA/Familiar (`NNAService`, `FamiliarService`). Stateless generic functions for children: `list_nna_children()`, `create_nna_child()`, `get_nna_child()`, `update_child()`, plus `familiar`, `ingreso`, and `vinculo` variants.
 - **Schema pattern**: Read schemas use `ConfigDict(from_attributes=True)`. Update schemas have all `Optional` fields (partial updates via `exclude_unset=True`). `NNAUpdate` intentionally duplicates fields (doesn't inherit from base) for `exclude_unset` to work correctly.
-- **Router registration**: `api/routes/__init__.py` imports all routers into a flat list; `app/main.py` iterates with `include_router()`. Auth router is imported separately and registered without auth dependency; all other routers require `Authorization: Bearer`.
+- **Router registration**: `api/routes/__init__.py` imports all routers into a flat list; `app/main.py` iterates with `include_router()`. Auth router is imported separately and registered without auth dependency; all other routers require `Authorization: Bearer`. **Uploads are served by a router, not a `StaticFiles` mount** (defect B11): `upload.py` exports two routers — `router` (`/api/upload/docs`, the POST) and `uploads_router` (`/uploads/<nombre>`, the GET). A mount resolves the request outside the router, so `include_router(..., dependencies=[...])` never runs for it — do not reintroduce `app.mount()` for content that needs authorization. The download validates `nombre` against an allowlist (`NOMBRE_ARCHIVO_VALIDO`: 32-hex UUID + an extension derived from `ALLOWED_EXTENSIONS`), not sanitization, so `../`, absolute paths and subdirectories 404 without touching disk. The path shape `/uploads/<uuid>.<ext>` is load-bearing: the DB stores those exact strings.
 - **Alembic**: `env.py` does `import app.models` to register tables. New models must be added to `app/models/__init__.py`.
 - **Pydantic config style**: Schemas use `model_config = ConfigDict(from_attributes=True)`; `Settings` uses dict-style `model_config = {"env_file": ".env", ...}`. Don't mix styles within one class.
 
@@ -315,7 +325,7 @@ accesibilidad. Lo que queda, para no creer que está resuelto:
 - **Next.js 16 async params**: dynamic route params are `Promise<{ id: string }>`, consumed with `use(params)`.
 - **CORS**: restricted to `http://localhost:3000` only.
 - **pnpm `--ignore-scripts`** in Docker builds — skips postinstall hooks. If adding a dep needing postinstall, remove the flag.
-- **Tests**: 826 backend (pytest, inside Docker) + 226 frontend (Vitest). See `TESTING.md`. The
+- **Tests**: 856 backend (pytest, inside Docker) + 234 frontend (Vitest). See `TESTING.md`. The
   backend service is `backend-tests` under the Compose profile `test`; the frontend suite is
   `pnpm test`. Test files must not be placed under `frontend/src/app/` (Next's route scanner).
   The frontend suite defaults to the `node` environment; a component test opts into jsdom with a

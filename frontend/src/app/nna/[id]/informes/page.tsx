@@ -9,7 +9,6 @@ import {
   CheckCircle2Icon,
   AlertTriangleIcon,
   FileTextIcon,
-  FileIcon,
 } from "lucide-react";
 import { api, type NNA, type InformeTribunal, type EstadoInforme } from "@/lib/api";
 import { Button } from "@/components/ui/button";
@@ -19,6 +18,7 @@ import { Badge } from "@/components/ui/badge";
 import { Spinner } from "@/components/ui/spinner";
 import { Empty, EmptyHeader, EmptyTitle, EmptyDescription, EmptyMedia } from "@/components/ui/empty";
 import { FileUpload } from "@/components/ui/file-upload";
+import { DocumentoAdjunto } from "@/components/documento-adjunto";
 import { DateField } from "@/components/ui/form-field";
 import {
   Select,
@@ -355,15 +355,7 @@ export default function InformesPage({
                           </div>
                         </div>
                         {item.url_documento && (
-                          <a
-                            href={item.url_documento}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1.5 text-xs text-primary hover:underline w-fit"
-                          >
-                            <FileIcon className="size-3.5" />
-                            Ver documento
-                          </a>
+                          <DocumentoAdjunto url={item.url_documento} className="text-xs w-fit" />
                         )}
                       </div>
                       {!isClosed && (

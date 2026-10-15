@@ -1,4 +1,4 @@
-"""Pruebas de ``/health``, del middleware CORS y del mount estatico ``/uploads``."""
+"""Pruebas de ``/health``, del middleware CORS y del servido de ``/uploads``."""
 
 from __future__ import annotations
 
@@ -65,6 +65,8 @@ async def test_uploads_sirve_un_archivo_subido(auth_client: AsyncClient):
     Path(settings.UPLOAD_DIR, Path(url).name).unlink(missing_ok=True)
 
 
-async def test_uploads_devuelve_404_para_archivo_inexistente(client: AsyncClient):
-    res = await client.get("/uploads/no-existe-12345.pdf")
+async def test_uploads_devuelve_404_para_archivo_inexistente(auth_client: AsyncClient):
+    # Con token: sin el, el 404 por lista blanca seria indistinguible del 403
+    # que devuelve HTTPBearer, y esta prueba dejaria de comprobar lo que dice.
+    res = await auth_client.get("/uploads/00000000000000000000000000000000.pdf")
     assert res.status_code == 404

@@ -27,7 +27,24 @@ class LocalStorageFalso {
 }
 
 let storage: LocalStorageFalso;
-let windowFalso: { location: { href: string } };
+let windowFalso: {
+  location: { href: string };
+  open: ReturnType<typeof vi.fn>;
+};
+
+/** Pestana falsa: `api.upload.abrir` abre una y le escribe la URL del blob. */
+function pestanaFalsa() {
+  return { close: vi.fn(), location: { href: "" }, opener: null as unknown };
+}
+
+function respuestaBlob(contenido = "datos-del-archivo"): Response {
+  return {
+    ok: true,
+    status: 200,
+    statusText: "OK",
+    blob: async () => new Blob([contenido]),
+  } as unknown as Response;
+}
 
 function ok(cuerpo: unknown): Response {
   return {
@@ -64,9 +81,10 @@ const ID = "00000000-0000-0000-0000-000000000001";
 
 beforeEach(() => {
   storage = new LocalStorageFalso();
-  windowFalso = { location: { href: "" } };
+  windowFalso = { location: { href: "" }, open: vi.fn(() => pestanaFalsa()) };
   vi.stubGlobal("localStorage", storage);
   vi.stubGlobal("window", windowFalso);
+  vi.stubGlobal("URL", { createObjectURL: vi.fn(() => "blob:fake"), revokeObjectURL: vi.fn() });
 });
 
 afterEach(() => {
@@ -413,5 +431,111 @@ describe("api.upload.docs", () => {
     await expect(
       api.upload.docs(new File([new Uint8Array([1])], "a.exe")),
     ).rejects.toThrow("400: Tipo de archivo no permitido: .exe");
+  });
+});
+
+describe("api.upload.abrir", () => {
+  it("pide el archivo con el Bearer y no con el token en la URL", async () => {
+    storage.setItem("auth_token", "token-123");
+    const fetchFalso = vi.fn().mockResolvedValue(respuestaBlob());
+    vi.stubGlobal("fetch", fetchFalso);
+
+    await api.upload.abrir("/uploads/abc.pdf");
+
+    const { url, opciones } = llamada(fetchFalso);
+    // La URL queda intacta: el token viaja en la cabecera, nunca en el query
+    // string (quedaria en logs, historial y Referer).
+    expect(url).toBe("/uploads/abc.pdf");
+    expect(url).not.toContain("token");
+    expect(opciones.headers["Authorization"]).toBe("Bearer token-123");
+  });
+
+  it("funciona con la URL relativa que guarda la base y con la absoluta de la subida", async () => {
+    for (const url of ["/uploads/abc.pdf", "http://localhost:8000/uploads/abc.pdf"]) {
+      const fetchFalso = vi.fn().mockResolvedValue(respuestaBlob());
+      vi.stubGlobal("fetch", fetchFalso);
+
+      await api.upload.abrir(url);
+
+      expect(llamada(fetchFalso).url).toBe(url);
+    }
+  });
+
+  it("abre la pestana con la URL del blob", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respuestaBlob()));
+    const pestana = pestanaFalsa();
+    windowFalso.open = vi.fn(() => pestana);
+
+    await api.upload.abrir("/uploads/abc.pdf");
+
+    // El handle se obtuvo porque NO se le pasa `noopener` a `window.open`
+    // (con esa opcion devuelve null y se perderia la pestana).
+    expect(windowFalso.open).toHaveBeenCalledWith("", "_blank");
+    expect(pestana.location.href).toBe("blob:fake");
+    // El reverse tabnabbing se corta anulando `opener`.
+    expect(pestana.opener).toBeNull();
+  });
+
+  it("abre la pestana antes de esperar la descarga, para que no la bloqueen", async () => {
+    let abrioAntesDeResolver = false;
+    const promesa = Promise.resolve(respuestaBlob());
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        abrioAntesDeResolver = windowFalso.open.mock.calls.length > 0;
+        return promesa;
+      }),
+    );
+
+    await api.upload.abrir("/uploads/abc.pdf");
+
+    expect(abrioAntesDeResolver).toBe(true);
+  });
+
+  it("cierra la pestana y avisa si el archivo ya no existe", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fallo(404, "Not Found", "x")));
+    const pestana = pestanaFalsa();
+    windowFalso.open = vi.fn(() => pestana);
+
+    await expect(api.upload.abrir("/uploads/abc.pdf")).rejects.toThrow(
+      "El documento ya no está disponible",
+    );
+
+    expect(pestana.close).toHaveBeenCalled();
+    expect(pestana.location.href).toBe("");
+  });
+
+  it("en 403 (sin token) muestra un error en vez de una pestana en blanco", async () => {
+    // 403, no 401: HTTPBearer responde 403 cuando falta la cabecera.
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fallo(403, "Forbidden", "Not authenticated")));
+    const pestana = pestanaFalsa();
+    windowFalso.open = vi.fn(() => pestana);
+
+    await expect(api.upload.abrir("/uploads/abc.pdf")).rejects.toThrow(
+      "No se pudo abrir el documento",
+    );
+
+    expect(pestana.close).toHaveBeenCalled();
+    // No se cierra la sesion: 403 no significa token vencido.
+    expect(windowFalso.location.href).toBe("");
+  });
+
+  it("en 401 limpia la sesion y redirige al login", async () => {
+    storage.setItem("auth_token", "vencido");
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(fallo(401, "Unauthorized", "x")));
+
+    await expect(api.upload.abrir("/uploads/abc.pdf")).rejects.toThrow("Sesión expirada");
+
+    expect(storage.getItem("auth_token")).toBeNull();
+    expect(windowFalso.location.href).toBe("/login");
+  });
+
+  it("no revoca el blob antes de que la pestana lo lea", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respuestaBlob()));
+
+    await api.upload.abrir("/uploads/abc.pdf");
+
+    // Revocarlo de inmediato dejaria la pestana nueva en blanco.
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
   });
 });
